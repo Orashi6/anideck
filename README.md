@@ -91,3 +91,4 @@ Python 3.11+, `aiogram 3.x`, `PostgreSQL + asyncpg`, `aiohttp` (Jikan API v4), `
    ```bash
    python main.py
    ```
+# anideck
