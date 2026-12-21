@@ -116,6 +116,28 @@ async def cmd_trade(
     )
 
 
+@router.callback_query(F.data == "trd:menu")
+async def cb_trade_menu(call: CallbackQuery, user: Any, lang: str, settings: Dict[str, Any], p2repo: Phase2Repository, i18n: I18n) -> None:
+    if not bool(settings.get("trade_enabled", True)):
+        await call.answer(i18n.t("common.feature_disabled", lang), show_alert=True)
+        return
+    await call.answer()
+    trades = await p2repo.list_user_trades(user["id"])
+    rows: List[List[InlineKeyboardButton]] = []
+    if trades:
+        lines = []
+        for t in trades:
+            lines.append(f"#{t['id']} — {escape_html(t['init_name'])} ↔ {escape_html(t['part_name'])}")
+            rows.append([InlineKeyboardButton(text=f"Trade #{t['id']}", callback_data=f"trd:view:{t['id']}")])
+        list_text = "\n".join(lines)
+    else:
+        list_text = i18n.t("trade.empty", lang)
+    await call.message.answer(
+        i18n.t("trade.title", lang, list_text=list_text),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
+    )
+
+
 @router.callback_query(F.data.startswith("trd:view:"))
 async def cb_trade_view(call: CallbackQuery, user: Any, lang: str, p2repo: Phase2Repository, i18n: I18n) -> None:
     tid = int(call.data.split(":")[2])

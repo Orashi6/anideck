@@ -43,20 +43,28 @@ class Repository:
 
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
+        self._settings_cache: Optional[Dict[str, Any]] = None
+        self._settings_cache_at: float = 0.0
 
     # ------------------------------------------------------------------
-    # SETTINGS
+    # SETTINGS (10s in-memory TTL cache, invalidated on write)
     # ------------------------------------------------------------------
 
     async def get_all_settings(self) -> Dict[str, Any]:
+        import time
+
+        now = time.monotonic()
+        if self._settings_cache is not None and (now - self._settings_cache_at) < 10.0:
+            return dict(self._settings_cache)
         rows = await self.pool.fetch("SELECT key, value FROM settings")
-        return {row["key"]: _decode_json(row["value"]) for row in rows}
+        result = {row["key"]: _decode_json(row["value"]) for row in rows}
+        self._settings_cache = result
+        self._settings_cache_at = now
+        return dict(result)
 
     async def get_setting(self, key: str, default: Any = None) -> Any:
-        raw = await self.pool.fetchval("SELECT value FROM settings WHERE key = $1", key)
-        if raw is None:
-            return default
-        return _decode_json(raw)
+        settings = await self.get_all_settings()
+        return settings.get(key, default)
 
     async def set_setting(self, key: str, value: Any, description: str = "") -> None:
         payload = json.dumps(value)
@@ -72,6 +80,7 @@ class Repository:
             payload,
             description,
         )
+        self._settings_cache = None
 
     async def toggle_setting(self, key: str, default: bool = True) -> bool:
         current = bool(await self.get_setting(key, default))
@@ -111,6 +120,13 @@ class Repository:
         async with self.pool.acquire() as conn:
             existing = await conn.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
             if existing is not None:
+                last_act = existing["last_active_at"]
+                if last_act is not None and last_act.tzinfo is None:
+                    last_act = last_act.replace(tzinfo=timezone.utc)
+                stale = last_act is None or (datetime.now(timezone.utc) - last_act).total_seconds() >= 60
+                name_val = first_name or existing["first_name"]
+                if not stale and existing["username"] == username and existing["first_name"] == name_val:
+                    return existing, False
                 row = await conn.fetchrow(
                     """
                     UPDATE users
@@ -122,7 +138,7 @@ class Repository:
                     """,
                     user_id,
                     username,
-                    first_name or existing["first_name"],
+                    name_val,
                 )
                 return row, False
 

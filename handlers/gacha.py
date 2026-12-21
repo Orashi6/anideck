@@ -185,8 +185,8 @@ async def cb_open_chest(
 
     # Short opening animation message
     anim_msg = await call.message.answer(i18n.t("gacha.anim_1", lang))
-    for frame in ("gacha.anim_2", "gacha.anim_3", "gacha.anim_4"):
-        await asyncio.sleep(0.45)
+    for frame in ("gacha.anim_3", "gacha.anim_4"):
+        await asyncio.sleep(0.18)
         try:
             await anim_msg.edit_text(i18n.t(frame, lang))
         except Exception:

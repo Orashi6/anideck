@@ -134,7 +134,7 @@ async def main() -> None:
     )
 
     context_mw = AppContextMiddleware(repo=repo, i18n=i18n, config=config)
-    anti_abuse_mw = AntiAbuseMiddleware(i18n=i18n, min_callback_interval=0.55)
+    anti_abuse_mw = AntiAbuseMiddleware(i18n=i18n, min_callback_interval=0.25)
     dp.message.middleware(context_mw)
     dp.callback_query.middleware(context_mw)
     dp.callback_query.middleware(anti_abuse_mw)

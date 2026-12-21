@@ -43,13 +43,17 @@
     "battle_pass": "🎖 Battle Pass",
     "trade": "🤝 Trade",
     "auction": "🔨 Auksion",
-    "achievements": "🏅 Yutuqlar"
+    "achievements": "🏅 Yutuqlar",
+    "battles_hub": "⚔️ Janglar",
+    "trade_hub": "🏪 Savdo",
+    "activity_hub": "🎯 Faollik",
+    "admin_btn": "🛠 Admin Panel"
   },
   "start": {
     "choose_language": "🌐 Tilni tanlang / Выберите язык:",
     "lang_uz": "🇺🇿 Oʻzbekcha",
     "lang_ru": "🇷🇺 Русский",
-    "welcome": "🎴 <b>Anime Kartochkalar Kolleksiyasi va Arena Janglari</b> ga xush kelibsiz, <b>{name}</b>!\n\n✨ Sandiqlarni ochib noyob anime qahramonlarini yigʻing, ularni 5⭐ gacha kuchaytiring va PvE/PvP Arenada jang qiling!\n\n🎁 Boshlangʻich bonus: <b>{coins} Tanga</b>, <b>{gems} Olmos</b> va <b>1 ta Bepul Spin</b>!",
+    "welcome": "🎴 <b>Anime Kartochkalar Kolleksiyasi va Arena Janglari</b> ga xush kelibsiz, <b>{name}</b>!\n\n✨ Sandiqlarni ochib noyob anime qahramonlarini yigʻing, ularni 5⭐ gacha kuchaytiring va PvE/PvP Arenada jang qiling!\n\n🎁 Boshlangʻich bonus: <b>{coins} Tanga</b>, <b>{gems} Olmos</b> va <b>3 ta Bepul Spin</b>!",
     "referral_bonus": "🎉 Referal bonusi! Doʻstingiz taklifi bilan qoʻshilganingiz uchun sizga <b>+{coins} Tanga</b> va <b>+{spins} Bepul Spin</b> berildi!",
     "referral_notify_referrer": "🎉 Sizning referal havolangiz orqali <b>{name}</b> qoʻshildi! Sizga <b>+{coins} Tanga</b> va <b>+{spins} Bepul Spin</b> berildi!",
     "language_updated": "✅ Til Oʻzbek tiliga oʻzgartirildi!"
@@ -85,7 +89,8 @@
     "btn_achievements": "🏅 Yutuqlar va Unvonlar",
     "btn_frames": "🖼 Profil ramkalari",
     "frame_title": "🖼 <b>Profil ramkalari</b>\n\nOchilgan ramkani tanlang:",
-    "frame_set_ok": "✅ Profil ramkasi oʻzgartirildi: <b>{frame}</b>"
+    "frame_set_ok": "✅ Profil ramkasi oʻzgartirildi: <b>{frame}</b>",
+    "btn_settings": "⚙️ Sozlamalar"
   },
   "gacha": {
     "menu_title": "🎁 <b>Sandiqlar (Gacha)</b>\n\n💰 Tanga: <b>{coins}</b>  |  💎 Olmos: <b>{gems}</b>\n🎫 Bonus Spin: <b>{bonus_spins}</b>\n⏰ Keyingi bepul spin: <b>{free_status}</b>\n🎯 Pity (Afsonaviy kafolat): <b>{pity}/{pity_max}</b>\n\n📊 <b>Tushish ehtimollari:</b>\n{rates}",
@@ -474,5 +479,10 @@
     "expired": "⚠️ Promo-kod muddati tugagan.",
     "exhausted": "⚠️ Promo-kod limiti tugagan.",
     "already_used": "⚠️ Siz bu promo-kodni allaqachon ishlatgansiz."
+  },
+  "hub": {
+    "battles": "⚔️ <b>Janglar markazi</b>\n\nKerakli rejimni tanlang:",
+    "trade": "🏪 <b>Savdo va Doʻkon</b>\n\nKerakli boʻlimni tanlang:",
+    "activity": "🎯 <b>Faollik va Reyting</b>\n\nKerakli boʻlimni tanlang:"
   }
 }
