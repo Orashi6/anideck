@@ -158,40 +158,181 @@ class JikanSyncService:
         if dest.exists():
             return str(dest)
         try:
-            async with session.get(url) as resp:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status == 200:
                     raw = await resp.read()
                     img = Image.open(io.BytesIO(raw)).convert("RGB")
                     img.save(dest, format="JPEG", quality=88)
                     return str(dest)
         except Exception as exc:
-            logger.debug("Image download failed for %s: %s", url, exc)
+            logger.debug("Image download failed for %s: %s: %s", url, type(exc).__name__, exc)
         return None
 
-    async def sync_top_characters(self, limit: int = 25, start_page: int = 1, download_images: bool = True) -> Tuple[int, int]:
-        """Fetches top characters page by page respecting Jikan rate limits. Returns (imported, errors)."""
+    async def _fetch_json_with_retry(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        retries: int = 3,
+    ) -> Optional[dict]:
+        for attempt in range(1, retries + 1):
+            try:
+                async with session.get(url) as resp:
+                    if resp.status == 429:
+                        wait = 3.0 * attempt
+                        logger.warning("Jikan rate limit (429) on %s, sleeping %.1fs...", url, wait)
+                        await asyncio.sleep(wait)
+                        continue
+                    if resp.status != 200:
+                        logger.warning("Jikan returned HTTP %s on %s (attempt %s/%s)", resp.status, url, attempt, retries)
+                        if attempt < retries:
+                            await asyncio.sleep(2.0 * attempt)
+                            continue
+                        return None
+                    return await resp.json()
+            except Exception as exc:
+                logger.warning(
+                    "Failed Jikan request %s (attempt %s/%s): %s: %s",
+                    url,
+                    attempt,
+                    retries,
+                    type(exc).__name__,
+                    exc,
+                )
+                if attempt < retries:
+                    await asyncio.sleep(2.0 * attempt)
+        return None
+
+    async def sync_from_anilist(
+        self,
+        limit: int = 25,
+        start_page: int = 1,
+        download_images: bool = True,
+    ) -> Tuple[int, int]:
+        """Fast GraphQL fallback via AniList (1 request per 50 characters)."""
         imported = 0
         errors = 0
         page = start_page
-
-        timeout = aiohttp.ClientTimeout(total=20)
+        query = """
+        query ($page: Int, $perPage: Int) {
+          Page(page: $page, perPage: $perPage) {
+            pageInfo { hasNextPage }
+            characters(sort: FAVOURITES_DESC) {
+              id
+              favourites
+              description(asHtml: false)
+              name { full }
+              image { large }
+              media(sort: POPULARITY_DESC, type: ANIME, perPage: 1) {
+                nodes { title { romaji english } }
+              }
+            }
+          }
+        }
+        """
+        timeout = aiohttp.ClientTimeout(total=35, connect=15)
         async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "AnimeCardRPGBot/1.0"}) as session:
             while imported + errors < limit:
-                url = f"{self.base_url}/top/characters?page={page}&limit=25"
+                per_page = min(50, max(1, limit - (imported + errors)))
                 try:
-                    async with session.get(url) as resp:
+                    async with session.post(
+                        "https://graphql.anilist.co",
+                        json={"query": query, "variables": {"page": page, "perPage": per_page}},
+                    ) as resp:
                         if resp.status == 429:
-                            logger.warning("Jikan rate limit (429), sleeping 3s...")
                             await asyncio.sleep(3.0)
                             continue
                         if resp.status != 200:
-                            logger.warning("Jikan returned HTTP %s on %s", resp.status, url)
+                            logger.error("AniList HTTP %s", resp.status)
                             errors += 1
                             break
                         payload = await resp.json()
                 except Exception as exc:
-                    logger.error("Failed Jikan request %s: %s", url, exc)
+                    logger.error("Failed AniList request: %s: %s", type(exc).__name__, exc)
                     errors += 1
+                    break
+
+                page_data = (payload.get("data") or {}).get("Page") or {}
+                chars = page_data.get("characters") or []
+                if not chars:
+                    break
+
+                for item in chars:
+                    if imported + errors >= limit:
+                        break
+                    name = ((item.get("name") or {}).get("full") or "").strip()
+                    char_id = item.get("id")
+                    if not char_id or not name:
+                        errors += 1
+                        continue
+                    try:
+                        media_nodes = ((item.get("media") or {}).get("nodes") or [])
+                        anime_title = "Anime"
+                        if media_nodes:
+                            t = media_nodes[0].get("title") or {}
+                            anime_title = t.get("english") or t.get("romaji") or "Anime"
+                        about = (item.get("description") or "").replace("__", "").replace("~!", "").replace("!~", "")
+                        favorites = int(item.get("favourites") or 0)
+                        image_url = (item.get("image") or {}).get("large")
+                        image_local = await self._download_image(session, image_url) if download_images else None
+
+                        # Balanced distribution across top AniList characters
+                        if favorites >= 25000:
+                            rarity = "mythic"
+                        elif favorites >= 14000:
+                            rarity = "legendary"
+                        elif favorites >= 8000:
+                            rarity = "epic"
+                        elif favorites >= 4000:
+                            rarity = "rare"
+                        else:
+                            rarity = "common"
+
+                        element, char_class = infer_element_and_class(name, about)
+                        stats = generate_balanced_stats(rarity, char_class)
+                        bio = _short_bio(about, 240)
+                        await self.repo.upsert_card(
+                            external_key=f"anilist:{char_id}",
+                            name=name[:80],
+                            anime_title=anime_title[:80],
+                            description_uz=bio or f"{anime_title} olamidagi mashhur qahramon.",
+                            description_ru=bio or f"Знаменитый герой из аниме {anime_title}.",
+                            rarity=rarity,
+                            element=element,
+                            char_class=char_class,
+                            base_hp=stats["hp"],
+                            base_atk=stats["atk"],
+                            base_def=stats["def"],
+                            base_spd=stats["spd"],
+                            image_url=image_url,
+                            image_local=image_local,
+                            favorites=favorites,
+                            source="anilist",
+                        )
+                        imported += 1
+                    except Exception as exc:
+                        logger.warning("Failed importing anilist id=%s (%s): %s: %s", char_id, name, type(exc).__name__, exc)
+                        errors += 1
+
+                if not (page_data.get("pageInfo") or {}).get("hasNextPage"):
+                    break
+                page += 1
+                await asyncio.sleep(0.5)
+
+        return imported, errors
+
+    async def sync_top_characters(self, limit: int = 25, start_page: int = 1, download_images: bool = True) -> Tuple[int, int]:
+        """Fetches top characters from Jikan API v4 with retries and automatic AniList fallback."""
+        imported = 0
+        errors = 0
+        page = start_page
+
+        timeout = aiohttp.ClientTimeout(total=45, connect=15)
+        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "AnimeCardRPGBot/1.0"}) as session:
+            while imported + errors < limit:
+                url = f"{self.base_url}/top/characters?page={page}&limit=25"
+                payload = await self._fetch_json_with_retry(session, url, retries=3)
+                if payload is None:
+                    logger.warning("Jikan API unavailable — falling back to AniList GraphQL API...")
                     break
 
                 items = payload.get("data") or []
@@ -208,20 +349,17 @@ class JikanSyncService:
                         continue
 
                     try:
-                        # Fetch full character entry to obtain anime title & bio
                         anime_title = "Anime"
                         about = item.get("about") or ""
                         await asyncio.sleep(self.delay_sec)
                         full_url = f"{self.base_url}/characters/{mal_id}/full"
-                        async with session.get(full_url) as fresp:
-                            if fresp.status == 200:
-                                fdata = (await fresp.json()).get("data") or {}
-                                about = fdata.get("about") or about
-                                animes = fdata.get("anime") or []
-                                if animes:
-                                    anime_title = (animes[0].get("anime") or {}).get("title") or "Anime"
-                            elif fresp.status == 429:
-                                await asyncio.sleep(2.5)
+                        full_payload = await self._fetch_json_with_retry(session, full_url, retries=2)
+                        if full_payload:
+                            fdata = full_payload.get("data") or {}
+                            about = fdata.get("about") or about
+                            animes = fdata.get("anime") or []
+                            if animes:
+                                anime_title = (animes[0].get("anime") or {}).get("title") or "Anime"
 
                         favorites = int(item.get("favorites") or 0)
                         image_url = ((item.get("images") or {}).get("jpg") or {}).get("image_url")
@@ -254,12 +392,21 @@ class JikanSyncService:
                         )
                         imported += 1
                     except Exception as exc:
-                        logger.warning("Failed importing mal_id=%s (%s): %s", mal_id, name, exc)
+                        logger.warning("Failed importing mal_id=%s (%s): %s: %s", mal_id, name, type(exc).__name__, exc)
                         errors += 1
 
                 if not (payload.get("pagination") or {}).get("has_next_page"):
                     break
                 page += 1
                 await asyncio.sleep(self.delay_sec)
+
+        # Automatic AniList fallback if Jikan failed to import anything
+        if imported == 0:
+            a_imp, a_err = await self.sync_from_anilist(
+                limit=limit,
+                start_page=start_page,
+                download_images=download_images,
+            )
+            return a_imp, a_err
 
         return imported, errors
