@@ -6,7 +6,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot.keyboards import language_kb, main_menu_kb
+from bot.keyboards import activity_hub_kb, battles_hub_kb, language_kb, main_menu_kb, trade_hub_kb
 from config import Config, PROFILE_FRAMES
 from database.repositories import Repository
 from database.repositories_phase2 import Phase2Repository
@@ -15,6 +15,16 @@ from utils.formatting import escape_html, format_number
 from utils.i18n import I18n
 
 router = Router(name="start")
+
+_BOT_USERNAME_CACHE: str = ""
+
+
+async def _get_bot_username(bot: Bot) -> str:
+    global _BOT_USERNAME_CACHE
+    if not _BOT_USERNAME_CACHE:
+        me = await bot.get_me()
+        _BOT_USERNAME_CACHE = me.username or ""
+    return _BOT_USERNAME_CACHE
 
 
 def _menu_texts(i18n: I18n, key: str) -> set[str]:
@@ -126,6 +136,7 @@ async def show_profile(
     bot: Bot,
     user: Any,
     lang: str,
+    is_admin: bool,
     repo: Repository,
     p2repo: Phase2Repository,
     renderer: CardRenderer,
@@ -149,8 +160,8 @@ async def show_profile(
     title_label = i18n.t(f"achievements.t_{active_title_code}", lang) if active_title_code else ""
     frame_meta = PROFILE_FRAMES.get(fresh["active_frame"] or "default", PROFILE_FRAMES["default"])
 
-    me = await bot.get_me()
-    ref_link = f"https://t.me/{me.username}?start=ref_{fresh['id']}"
+    bot_username = await _get_bot_username(bot)
+    ref_link = f"https://t.me/{bot_username}?start=ref_{fresh['id']}"
 
     png = await renderer.render_profile_card(
         name=fresh["first_name"] or "Player",
@@ -193,19 +204,47 @@ async def show_profile(
         ref_link=ref_link,
     )
     share_url = f"https://t.me/share/url?url={ref_link}"
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text=i18n.t("profile.btn_achievements", lang), callback_data="ach:menu"),
-                InlineKeyboardButton(text=i18n.t("profile.btn_frames", lang), callback_data="ach:frames"),
-            ],
-            [InlineKeyboardButton(text=i18n.t("profile.btn_share_ref", lang), url=share_url)],
-        ]
-    )
+    kb_rows = [
+        [
+            InlineKeyboardButton(text=i18n.t("profile.btn_achievements", lang), callback_data="ach:menu"),
+            InlineKeyboardButton(text=i18n.t("profile.btn_frames", lang), callback_data="ach:frames"),
+        ],
+        [
+            InlineKeyboardButton(text=i18n.t("profile.btn_settings", lang), callback_data="settings:menu"),
+            InlineKeyboardButton(text=i18n.t("profile.btn_share_ref", lang), url=share_url),
+        ],
+    ]
+    if is_admin:
+        kb_rows.append([InlineKeyboardButton(text=i18n.t("menu.admin_btn", lang), callback_data="adm:main")])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
     await message.answer_photo(
         photo=BufferedInputFile(png, filename="profile.png"),
         caption=text,
         reply_markup=kb,
+    )
+
+
+@router.message(lambda m, i18n: bool(m.text) and m.text in _menu_texts(i18n, "menu.battles_hub"))
+async def show_battles_hub(message: Message, lang: str, i18n: I18n) -> None:
+    await message.answer(i18n.t("hub.battles", lang), reply_markup=battles_hub_kb(i18n, lang))
+
+
+@router.message(lambda m, i18n: bool(m.text) and m.text in _menu_texts(i18n, "menu.trade_hub"))
+async def show_trade_hub(message: Message, lang: str, i18n: I18n) -> None:
+    await message.answer(i18n.t("hub.trade", lang), reply_markup=trade_hub_kb(i18n, lang))
+
+
+@router.message(lambda m, i18n: bool(m.text) and m.text in _menu_texts(i18n, "menu.activity_hub"))
+async def show_activity_hub(message: Message, lang: str, i18n: I18n) -> None:
+    await message.answer(i18n.t("hub.activity", lang), reply_markup=activity_hub_kb(i18n, lang))
+
+
+@router.callback_query(F.data == "settings:menu")
+async def cb_settings(call: CallbackQuery, lang: str, i18n: I18n) -> None:
+    await call.answer()
+    await call.message.answer(
+        i18n.t("profile.settings_title", lang),
+        reply_markup=language_kb(i18n, lang),
     )
 
 

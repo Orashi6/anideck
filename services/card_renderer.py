@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import io
 import logging
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -69,17 +71,20 @@ STAR_ACCENT_COLORS: Dict[int, Tuple[int, int, int]] = {
 }
 
 
-def _load_font(size: int, bold: bool = False, fonts_dir: Optional[Path] = None) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+@functools.lru_cache(maxsize=64)
+def _load_font_cached(size: int, bold: bool, fonts_dir_str: str) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates: List[str] = []
-    if fonts_dir and fonts_dir.exists():
-        for name in (
-            "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
-            "NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf",
-            "Inter-Bold.ttf" if bold else "Inter-Regular.ttf",
-        ):
-            p = fonts_dir / name
-            if p.exists():
-                candidates.append(str(p))
+    if fonts_dir_str:
+        fd = Path(fonts_dir_str)
+        if fd.exists():
+            for name in (
+                "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+                "NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf",
+                "Inter-Bold.ttf" if bold else "Inter-Regular.ttf",
+            ):
+                p = fd / name
+                if p.exists():
+                    candidates.append(str(p))
 
     candidates.extend(
         [
@@ -98,17 +103,30 @@ def _load_font(size: int, bold: bool = False, fonts_dir: Optional[Path] = None) 
     return ImageFont.load_default()
 
 
-def _make_gradient(size: Tuple[int, int], top: Tuple[int, int, int], bottom: Tuple[int, int, int]) -> Image.Image:
+def _load_font(size: int, bold: bool = False, fonts_dir: Optional[Path] = None) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    return _load_font_cached(size, bold, str(fonts_dir) if fonts_dir else "")
+
+
+@functools.lru_cache(maxsize=32)
+def _make_gradient_cached(size: Tuple[int, int], top: Tuple[int, int, int], bottom: Tuple[int, int, int]) -> Image.Image:
     w, h = size
-    base = Image.new("RGB", (w, h), top)
-    draw = ImageDraw.Draw(base)
+    # Build 1xH vertical gradient and resize (orders of magnitude faster than drawing h lines)
+    strip = Image.new("RGB", (1, h))
+    pixels = []
+    denom = max(1, h - 1)
     for y in range(h):
-        ratio = y / max(1, h - 1)
-        r = int(top[0] + (bottom[0] - top[0]) * ratio)
-        g = int(top[1] + (bottom[1] - top[1]) * ratio)
-        b = int(top[2] + (bottom[2] - top[2]) * ratio)
-        draw.line([(0, y), (w, y)], fill=(r, g, b))
-    return base.convert("RGBA")
+        ratio = y / denom
+        pixels.append((
+            int(top[0] + (bottom[0] - top[0]) * ratio),
+            int(top[1] + (bottom[1] - top[1]) * ratio),
+            int(top[2] + (bottom[2] - top[2]) * ratio),
+        ))
+    strip.putdata(pixels)
+    return strip.resize((w, h), Image.Resampling.NEAREST).convert("RGBA")
+
+
+def _make_gradient(size: Tuple[int, int], top: Tuple[int, int, int], bottom: Tuple[int, int, int]) -> Image.Image:
+    return _make_gradient_cached(size, top, bottom).copy()
 
 
 def _draw_star_shape(draw: ImageDraw.ImageDraw, cx: float, cy: float, outer_r: float, fill: Tuple[int, int, int], outline: Tuple[int, int, int]) -> None:
@@ -124,7 +142,7 @@ def _draw_star_shape(draw: ImageDraw.ImageDraw, cx: float, cy: float, outer_r: f
 
 
 def _rounded_image(img: Image.Image, size: Tuple[int, int], radius: int) -> Image.Image:
-    fitted = ImageOps.fit(img.convert("RGBA"), size, method=Image.Resampling.LANCZOS, centering=(0.5, 0.25))
+    fitted = ImageOps.fit(img.convert("RGBA"), size, method=Image.Resampling.BILINEAR, centering=(0.5, 0.25))
     mask = Image.new("L", size, 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, size[0], size[1]], radius=radius, fill=255)
     result = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -149,6 +167,19 @@ class CardRenderer:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.fonts_dir = fonts_dir
         self._http: Optional[aiohttp.ClientSession] = None
+        self._art_cache: "OrderedDict[str, Image.Image]" = OrderedDict()
+
+    def _put_art_cache(self, key: str, img: Image.Image) -> None:
+        self._art_cache[key] = img
+        self._art_cache.move_to_end(key)
+        while len(self._art_cache) > 64:
+            self._art_cache.popitem(last=False)
+
+    def _get_art_cache(self, key: str) -> Optional[Image.Image]:
+        img = self._art_cache.get(key)
+        if img is not None:
+            self._art_cache.move_to_end(key)
+        return img
 
     async def close(self) -> None:
         if self._http is not None and not self._http.closed:
@@ -165,30 +196,42 @@ class CardRenderer:
     async def _load_artwork(self, card: Dict[str, Any]) -> Image.Image:
         local_path = card.get("image_local")
         if local_path:
+            cached_mem = self._get_art_cache(str(local_path))
+            if cached_mem is not None:
+                return cached_mem
             p = Path(local_path)
             if p.exists() and p.is_file():
                 try:
-                    return Image.open(p).convert("RGBA")
+                    img = Image.open(p).convert("RGBA")
+                    self._put_art_cache(str(local_path), img)
+                    return img
                 except OSError as exc:
                     logger.warning("Failed to open local image %s: %s", p, exc)
 
         image_url = card.get("image_url")
         if image_url:
+            cached_mem = self._get_art_cache(image_url)
+            if cached_mem is not None:
+                return cached_mem
             digest = hashlib.sha1(image_url.encode("utf-8")).hexdigest()
             cached_file = self.cache_dir / f"{digest}.jpg"
             if cached_file.exists():
                 try:
-                    return Image.open(cached_file).convert("RGBA")
+                    img = Image.open(cached_file).convert("RGBA")
+                    self._put_art_cache(image_url, img)
+                    return img
                 except OSError:
                     cached_file.unlink(missing_ok=True)
             try:
                 session = await self._get_http()
-                async with session.get(image_url) as resp:
+                async with session.get(image_url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     if resp.status == 200:
                         raw = await resp.read()
                         img = Image.open(io.BytesIO(raw)).convert("RGB")
-                        img.save(cached_file, format="JPEG", quality=88)
-                        return img.convert("RGBA")
+                        img.save(cached_file, format="JPEG", quality=85)
+                        rgba = img.convert("RGBA")
+                        self._put_art_cache(image_url, rgba)
+                        return rgba
             except Exception as exc:
                 logger.warning("Could not fetch card artwork %s: %s", image_url, exc)
 
@@ -229,83 +272,117 @@ class CardRenderer:
 
         canvas = _make_gradient((w, h), theme["bg_top"], theme["bg_bot"])
 
+        # Subtle radial element aura behind portrait + diagonal foil sheen for Epic+
+        fx = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        fdraw = ImageDraw.Draw(fx)
+        fdraw.ellipse([70, 90, w - 70, 580], fill=el_color + (42,))
+        if rarity in ("epic", "legendary", "mythic") or stars >= 4:
+            sheen_alpha = 32 if rarity == "mythic" else (24 if rarity == "legendary" else 16)
+            for offset in (-120, 120, 340):
+                fdraw.polygon(
+                    [(offset, 0), (offset + 90, 0), (offset - 260, h), (offset - 350, h)],
+                    fill=(255, 255, 255, sheen_alpha),
+                )
+        canvas = Image.alpha_composite(canvas, fx)
+
         # Outer aura glow for higher rarities or stars >= 3
         glow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         gdraw = ImageDraw.Draw(glow_layer)
-        glow_width = 16 if (rarity in ("legendary", "mythic") or stars >= 4) else 10
-        gdraw.rounded_rectangle([18, 18, w - 18, h - 18], radius=34, outline=theme["glow"] + (180,), width=glow_width)
-        glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(10))
+        glow_width = 18 if (rarity in ("legendary", "mythic") or stars >= 4) else 10
+        gdraw.rounded_rectangle([16, 16, w - 16, h - 16], radius=36, outline=theme["glow"] + (195,), width=glow_width)
+        glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(9))
         canvas = Image.alpha_composite(canvas, glow_layer)
 
         draw = ImageDraw.Draw(canvas)
 
-        # Primary rarity frame + inner star-level accent ring
-        draw.rounded_rectangle([18, 18, w - 18, h - 18], radius=34, outline=theme["border"], width=8)
-        draw.rounded_rectangle([30, 30, w - 30, h - 30], radius=26, outline=star_frame, width=3)
+        # Metallic bevel triple-border frame (outer rarity, dark mat, inner star accent)
+        draw.rounded_rectangle([16, 16, w - 16, h - 16], radius=36, outline=theme["border"], width=8)
+        draw.rounded_rectangle([26, 26, w - 26, h - 26], radius=28, outline=(10, 12, 20), width=4)
+        draw.rounded_rectangle([31, 31, w - 31, h - 31], radius=25, outline=star_frame, width=3)
 
-        # Extra corner ornaments for 3+ stars
+        # Diamond corner ornaments for 3+ stars
         if stars >= 3:
             for cx, cy in ((34, 34), (w - 34, 34), (34, h - 34), (w - 34, h - 34)):
-                draw.ellipse([cx - 8, cy - 8, cx + 8, cy + 8], fill=star_frame, outline=(255, 255, 255), width=2)
+                draw.polygon([(cx, cy - 10), (cx + 10, cy), (cx, cy + 10), (cx - 10, cy)], fill=star_frame, outline=(255, 255, 255))
 
-        f_badge = _load_font(22, bold=True, fonts_dir=self.fonts_dir)
-        f_title = _load_font(34, bold=True, fonts_dir=self.fonts_dir)
-        f_sub = _load_font(22, bold=False, fonts_dir=self.fonts_dir)
-        f_stat_lbl = _load_font(18, bold=True, fonts_dir=self.fonts_dir)
+        f_badge = _load_font(21, bold=True, fonts_dir=self.fonts_dir)
+        f_title = _load_font(35, bold=True, fonts_dir=self.fonts_dir)
+        f_sub = _load_font(21, bold=False, fonts_dir=self.fonts_dir)
+        f_stat_lbl = _load_font(17, bold=True, fonts_dir=self.fonts_dir)
         f_stat_val = _load_font(28, bold=True, fonts_dir=self.fonts_dir)
-        f_power = _load_font(30, bold=True, fonts_dir=self.fonts_dir)
 
-        # Top rarity pill
+        # Top rarity pill (with shadow)
         rarity_text = rarity_label.upper()
-        r_w = int(draw.textlength(rarity_text, font=f_badge)) + 38
+        r_w = int(draw.textlength(rarity_text, font=f_badge)) + 40
+        draw.rounded_rectangle([52, 51, 52 + r_w, 95], radius=16, fill=(0, 0, 0, 130))
         draw.rounded_rectangle([50, 48, 50 + r_w, 92], radius=16, fill=theme["badge"], outline=theme["border"], width=2)
-        draw.text((69, 57), rarity_text, fill=(255, 255, 255), font=f_badge)
+        draw.text((70, 58), rarity_text, fill=(255, 255, 255), font=f_badge)
 
-        # Top-right element pill
+        # Top-right element pill (with shadow)
         el_text = element_label.upper()
-        e_w = int(draw.textlength(el_text, font=f_badge)) + 38
+        e_w = int(draw.textlength(el_text, font=f_badge)) + 40
+        draw.rounded_rectangle([w - 48 - e_w, 51, w - 48, 95], radius=16, fill=(0, 0, 0, 130))
         draw.rounded_rectangle([w - 50 - e_w, 48, w - 50, 92], radius=16, fill=el_color, outline=(255, 255, 255), width=2)
         el_txt_color = (20, 20, 25) if element == "light" else (255, 255, 255)
-        draw.text((w - 50 - e_w + 19, 57), el_text, fill=el_txt_color, font=f_badge)
+        draw.text((w - 50 - e_w + 20, 58), el_text, fill=el_txt_color, font=f_badge)
 
-        # Artwork frame
-        art_box = (56, 110, w - 56, 560)
+        # Artwork frame with drop shadow + soft bottom fade
+        art_box = (52, 108, w - 52, 558)
         art_w = art_box[2] - art_box[0]
         art_h = art_box[3] - art_box[1]
+        draw.rounded_rectangle([art_box[0] + 4, art_box[1] + 5, art_box[2] + 4, art_box[3] + 5], radius=24, fill=(0, 0, 0, 140))
         rounded_art = _rounded_image(art, (art_w, art_h), radius=22)
-        canvas.alpha_composite(rounded_art, (art_box[0], art_box[1]))
+
+        # Bottom vignette overlay on portrait
+        vig = Image.new("RGBA", (art_w, art_h), (0, 0, 0, 0))
+        vdraw = ImageDraw.Draw(vig)
+        for y in range(int(art_h * 0.72), art_h):
+            t = (y - art_h * 0.72) / max(1, art_h * 0.28)
+            vdraw.line([(0, y), (art_w, y)], fill=(8, 10, 18, int(185 * t)))
+        v_mask = Image.new("L", (art_w, art_h), 0)
+        ImageDraw.Draw(v_mask).rounded_rectangle([0, 0, art_w, art_h], radius=22, fill=255)
+        rounded_art.alpha_composite(vig)
+        art_comp = Image.new("RGBA", (art_w, art_h), (0, 0, 0, 0))
+        art_comp.paste(rounded_art, (0, 0), v_mask)
+
+        canvas.alpha_composite(art_comp, (art_box[0], art_box[1]))
         draw = ImageDraw.Draw(canvas)
         draw.rounded_rectangle(art_box, radius=22, outline=star_frame, width=4)
 
-        # Class ribbon over bottom-left of art
+        # Class ribbon over bottom-left of art + star count pill on bottom-right
         cls_text = class_label.upper()
         c_w = int(draw.textlength(cls_text, font=f_stat_lbl)) + 28
-        draw.rounded_rectangle([art_box[0] + 14, art_box[3] - 46, art_box[0] + 14 + c_w, art_box[3] - 12], radius=10, fill=(15, 20, 32, 215), outline=theme["border"], width=2)
-        draw.text((art_box[0] + 28, art_box[3] - 40), cls_text, fill=(245, 245, 255), font=f_stat_lbl)
+        draw.rounded_rectangle([art_box[0] + 14, art_box[3] - 46, art_box[0] + 14 + c_w, art_box[3] - 12], radius=10, fill=(12, 16, 28, 225), outline=theme["border"], width=2)
+        draw.text((art_box[0] + 28, art_box[3] - 39), cls_text, fill=(245, 245, 255), font=f_stat_lbl)
 
-        # Stars strip centered below art
+        tier_text = f"{stars}★"
+        t_w = int(draw.textlength(tier_text, font=f_stat_lbl)) + 24
+        draw.rounded_rectangle([art_box[2] - 14 - t_w, art_box[3] - 46, art_box[2] - 14, art_box[3] - 12], radius=10, fill=(12, 16, 28, 225), outline=star_frame, width=2)
+        draw.text((art_box[2] - 14 - t_w + 12, art_box[3] - 39), tier_text, fill=(255, 220, 90), font=f_stat_lbl)
+
+        # Stars strip centered below art with subtle shadow
         star_spacing = 46
         start_x = w / 2 - ((stars - 1) * star_spacing) / 2
         for i in range(stars):
-            _draw_star_shape(
-                draw,
-                start_x + i * star_spacing,
-                596,
-                outer_r=19,
-                fill=(255, 215, 64),
-                outline=(120, 72, 0),
-            )
+            sx = start_x + i * star_spacing
+            _draw_star_shape(draw, sx + 2, 595, outer_r=19, fill=(0, 0, 0), outline=(0, 0, 0))
+            _draw_star_shape(draw, sx, 592, outer_r=19, fill=(255, 215, 64), outline=(140, 82, 0))
 
-        # Character name & anime title
+        # Character name (with drop shadow) & anime title
         name = _truncate_px(draw, str(card.get("name", "Unknown")), f_title, w - 104)
         nw = draw.textlength(name, font=f_title)
-        draw.text(((w - nw) / 2, 628), name, fill=(255, 255, 255), font=f_title)
+        draw.text(((w - nw) / 2 + 2, 626), name, fill=(0, 0, 0), font=f_title)
+        draw.text(((w - nw) / 2, 624), name, fill=(255, 255, 255), font=f_title)
 
         anime = _truncate_px(draw, str(card.get("anime_title", "Anime")), f_sub, w - 110)
         aw = draw.textlength(anime, font=f_sub)
-        draw.text(((w - aw) / 2, 672), anime, fill=(203, 213, 224), font=f_sub)
+        draw.text(((w - aw) / 2, 668), anime, fill=(203, 213, 224), font=f_sub)
 
-        # Stats 2x2 grid
+        # Accent divider line
+        draw.line([(96, 700), (w - 96, 700)], fill=theme["border"], width=2)
+        draw.ellipse([w // 2 - 4, 696, w // 2 + 4, 704], fill=star_frame)
+
+        # Stats 2x2 grid with sleek left accent bar
         stats = [
             ("HP", int(card.get("hp", card.get("base_hp", 0))), (245, 101, 101)),
             ("ATK", int(card.get("atk", card.get("base_atk", 0))), (246, 173, 85)),
@@ -315,21 +392,22 @@ class CardRenderer:
         box_w, box_h = 262, 64
         positions = [(54, 714), (324, 714), (54, 788), (324, 788)]
         for (lbl, val, accent), (bx, by) in zip(stats, positions):
-            draw.rounded_rectangle([bx, by, bx + box_w, by + box_h], radius=14, fill=(14, 18, 28, 220), outline=accent, width=2)
-            draw.text((bx + 18, by + 20), lbl, fill=accent, font=f_stat_lbl)
+            draw.rounded_rectangle([bx, by, bx + box_w, by + box_h], radius=14, fill=(14, 18, 30, 235), outline=(accent[0] // 2 + 40, accent[1] // 2 + 40, accent[2] // 2 + 40), width=2)
+            draw.rounded_rectangle([bx + 8, by + 12, bx + 15, by + box_h - 12], radius=3, fill=accent)
+            draw.text((bx + 26, by + 21), lbl, fill=accent, font=f_stat_lbl)
             val_str = str(val)
             vw = draw.textlength(val_str, font=f_stat_val)
             draw.text((bx + box_w - vw - 18, by + 15), val_str, fill=(255, 255, 255), font=f_stat_val)
 
         # Power footer bar
         power = int(card.get("power", card.get("base_power", 0)))
-        draw.rounded_rectangle([54, 862, w - 54, 896], radius=12, fill=theme["badge"], outline=star_frame, width=2)
-        p_text = f"POWER: {power}"
+        draw.rounded_rectangle([54, 862, w - 54, 898], radius=12, fill=theme["badge"], outline=star_frame, width=2)
+        p_text = f"⚡ POWER: {power}"
         pw = draw.textlength(p_text, font=f_badge)
-        draw.text(((w - pw) / 2, 866), p_text, fill=(255, 255, 255), font=f_badge)
+        draw.text(((w - pw) / 2, 868), p_text, fill=(255, 255, 255), font=f_badge)
 
         out = io.BytesIO()
-        canvas.convert("RGB").save(out, format="PNG", optimize=True)
+        canvas.convert("RGB").save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
     async def render_card(
@@ -459,7 +537,7 @@ class CardRenderer:
         draw.text(((w - bw) / 2, 563), b_clean, fill=(226, 232, 240), font=f_banner)
 
         out = io.BytesIO()
-        canvas.convert("RGB").save(out, format="PNG", optimize=True)
+        canvas.convert("RGB").save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
     async def render_battle_screen(
@@ -562,7 +640,7 @@ class CardRenderer:
 
         draw.text((48, 418), "ANIME CARD RPG ARENA", fill=(148, 163, 184), font=f_lbl)
         out = io.BytesIO()
-        canvas.convert("RGB").save(out, format="PNG", optimize=True)
+        canvas.convert("RGB").save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
     async def render_battle_result(
@@ -676,7 +754,7 @@ class CardRenderer:
         draw.text((sbox[0] + (276 - sw) / 2, 418), sname, fill=(255, 255, 255), font=f_title)
 
         out = io.BytesIO()
-        canvas.convert("RGB").save(out, format="PNG", optimize=True)
+        canvas.convert("RGB").save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
     async def render_profile_card(

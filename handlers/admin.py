@@ -122,7 +122,10 @@ async def cb_admin_main(
     await state.clear()
     await call.answer()
     text = await _admin_dashboard_text(lang, repo, p2repo, i18n)
-    await call.message.edit_text(text, reply_markup=admin_main_kb(i18n, lang))
+    if call.message.photo:
+        await call.message.answer(text, reply_markup=admin_main_kb(i18n, lang))
+    else:
+        await call.message.edit_text(text, reply_markup=admin_main_kb(i18n, lang))
 
 
 @router.callback_query(F.data == "adm:switches")

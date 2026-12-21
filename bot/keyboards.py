@@ -13,15 +13,53 @@ def main_menu_kb(i18n: I18n, lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=i18n.t("menu.chests", lang)), KeyboardButton(text=i18n.t("menu.collection", lang))],
-            [KeyboardButton(text=i18n.t("menu.deck", lang)), KeyboardButton(text=i18n.t("menu.arena", lang))],
-            [KeyboardButton(text=i18n.t("menu.tower", lang)), KeyboardButton(text=i18n.t("menu.expeditions", lang))],
-            [KeyboardButton(text=i18n.t("menu.battle_pass", lang)), KeyboardButton(text=i18n.t("menu.achievements", lang))],
-            [KeyboardButton(text=i18n.t("menu.marketplace", lang)), KeyboardButton(text=i18n.t("menu.auction", lang))],
-            [KeyboardButton(text=i18n.t("menu.trade", lang)), KeyboardButton(text=i18n.t("menu.shop", lang))],
-            [KeyboardButton(text=i18n.t("menu.quests", lang)), KeyboardButton(text=i18n.t("menu.leaderboard", lang))],
-            [KeyboardButton(text=i18n.t("menu.profile", lang)), KeyboardButton(text=i18n.t("menu.settings", lang))],
+            [KeyboardButton(text=i18n.t("menu.battles_hub", lang)), KeyboardButton(text=i18n.t("menu.trade_hub", lang))],
+            [KeyboardButton(text=i18n.t("menu.activity_hub", lang)), KeyboardButton(text=i18n.t("menu.profile", lang))],
         ],
         resize_keyboard=True,
+    )
+
+
+def battles_hub_kb(i18n: I18n, lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=i18n.t("menu.arena", lang), callback_data="arena:menu"),
+                InlineKeyboardButton(text=i18n.t("menu.tower", lang), callback_data="twr:menu"),
+            ],
+            [InlineKeyboardButton(text=i18n.t("menu.deck", lang), callback_data="deck:view")],
+        ]
+    )
+
+
+def trade_hub_kb(i18n: I18n, lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=i18n.t("menu.marketplace", lang), callback_data="mkt:list:all:1"),
+                InlineKeyboardButton(text=i18n.t("menu.auction", lang), callback_data="auc:list:1"),
+            ],
+            [
+                InlineKeyboardButton(text=i18n.t("menu.trade", lang), callback_data="trd:menu"),
+                InlineKeyboardButton(text=i18n.t("menu.shop", lang), callback_data="shop:menu"),
+            ],
+        ]
+    )
+
+
+def activity_hub_kb(i18n: I18n, lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=i18n.t("menu.quests", lang), callback_data="quest:menu"),
+                InlineKeyboardButton(text=i18n.t("menu.battle_pass", lang), callback_data="bp:menu"),
+            ],
+            [
+                InlineKeyboardButton(text=i18n.t("menu.expeditions", lang), callback_data="exp:menu"),
+                InlineKeyboardButton(text=i18n.t("menu.achievements", lang), callback_data="ach:menu"),
+            ],
+            [InlineKeyboardButton(text=i18n.t("menu.leaderboard", lang), callback_data="lb:elo")],
+        ]
     )
 
 

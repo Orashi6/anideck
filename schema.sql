@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
     losses_pvp          INTEGER NOT NULL DEFAULT 0,
     chests_opened       INTEGER NOT NULL DEFAULT 0,
     pity_counter        INTEGER NOT NULL DEFAULT 0,
-    free_spins_bonus    INTEGER NOT NULL DEFAULT 1 CHECK (free_spins_bonus >= 0),
+    free_spins_bonus    INTEGER NOT NULL DEFAULT 3 CHECK (free_spins_bonus >= 0),
     last_free_spin_at   TIMESTAMPTZ,
     vip_until           TIMESTAMPTZ,
     streak_count        INTEGER NOT NULL DEFAULT 0,

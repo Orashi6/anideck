@@ -111,13 +111,20 @@ async def cb_exp_menu(
     call: CallbackQuery,
     user: Any,
     lang: str,
+    settings: Dict[str, Any],
     repo: Repository,
     p2repo: Phase2Repository,
     i18n: I18n,
 ) -> None:
+    if not bool(settings.get("expeditions_enabled", True)):
+        await call.answer(i18n.t("common.feature_disabled", lang), show_alert=True)
+        return
     await call.answer()
     text, kb = await _build_exp_view(user["id"], lang, repo, p2repo, i18n)
-    await call.message.edit_text(text, reply_markup=kb)
+    if call.message.photo:
+        await call.message.answer(text, reply_markup=kb)
+    else:
+        await call.message.edit_text(text, reply_markup=kb)
 
 
 @router.callback_query(F.data == "exp:dur")

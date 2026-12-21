@@ -84,33 +84,34 @@ def calc_damage(
 ) -> Dict[str, Any]:
     spd_ratio = (defender.spd - attacker.spd) / max(100.0, float(attacker.spd + defender.spd))
     class_dodge = CLASS_MODS.get(defender.char_class, {}).get("dodge", 0.0)
-    dodge_chance = max(0.03, min(0.30, 0.07 + spd_ratio * 0.25 + class_dodge))
+    dodge_chance = max(0.03, min(0.20, 0.05 + spd_ratio * 0.20 + class_dodge * 0.75))
     if random.random() < dodge_chance:
         return {"dodged": True, "damage": 0, "crit": False, "el_flag": "neutral", "blocked": defender.defending, "shredded": False}
 
     shredded = attacker.passive == "def_shred_15"
     eff_def = defender.def_stat * (0.85 if shredded else 1.0)
 
-    power_mult = 1.60 if heavy else 1.0
+    # Punchy RPG pacing (~10-18 turns per 3v3 match instead of 60+)
+    power_mult = 1.85 if heavy else 1.0
     class_dmg = CLASS_MODS.get(attacker.char_class, {}).get("dmg", 1.0)
-    raw = attacker.atk * power_mult * class_dmg
-    mitigation = 100.0 / (100.0 + eff_def * 0.65)
+    raw = attacker.atk * 2.15 * power_mult * class_dmg
+    mitigation = 100.0 / (100.0 + eff_def * 0.42)
     dmg = raw * mitigation
 
     el_mult, el_flag = element_multiplier(attacker.element, defender.element)
     dmg *= el_mult
 
-    crit_chance = RARITY_CRIT_BONUS.get(attacker.rarity, 0.10) + (0.06 if heavy else 0.0)
+    crit_chance = RARITY_CRIT_BONUS.get(attacker.rarity, 0.12) + (0.08 if heavy else 0.0)
     is_crit = random.random() < crit_chance
     if is_crit:
-        dmg *= 1.55
+        dmg *= 1.60
 
     blocked = defender.defending
     if blocked:
-        dmg *= 0.45
+        dmg *= 0.55
 
-    dmg *= random.uniform(0.92, 1.08)
-    final_dmg = max(12, int(round(dmg)))
+    dmg *= random.uniform(0.93, 1.07)
+    final_dmg = max(25, int(round(dmg)))
     return {"dodged": False, "damage": final_dmg, "crit": is_crit, "el_flag": el_flag, "blocked": blocked, "shredded": shredded}
 
 
@@ -199,7 +200,7 @@ class BattlePlayer:
         self.synergies = detect_deck_synergy(self.fighters)
         for f in self.fighters:
             if f.passive == "start_shield":
-                f.shield = int(round(f.max_hp * 0.25))
+                f.shield = int(round(f.max_hp * 0.15))
 
     @property
     def active(self) -> BattleFighter:
@@ -264,7 +265,7 @@ class BattleSession:
         # Clear previous defend state & trigger passive regen_5
         actor.defending = False
         if actor.alive and actor.passive == "regen_5" and actor.hp < actor.max_hp:
-            heal = max(15, int(round(actor.max_hp * 0.05)))
+            heal = max(15, int(round(actor.max_hp * 0.03)))
             actual_heal = min(heal, actor.max_hp - actor.hp)
             if actual_heal > 0:
                 actor.hp += actual_heal

@@ -68,6 +68,13 @@ async def cmd_quests(message: Message, user: Any, lang: str, repo: Repository, i
     await message.answer(text, reply_markup=kb)
 
 
+@router.callback_query(F.data == "quest:menu")
+async def cb_quests_menu(call: CallbackQuery, user: Any, lang: str, repo: Repository, i18n: I18n) -> None:
+    await call.answer()
+    text, kb = await _build_quests_view(user["id"], lang, repo, i18n)
+    await call.message.answer(text, reply_markup=kb)
+
+
 @router.callback_query(F.data == "quest:streak")
 async def cb_claim_streak(call: CallbackQuery, user: Any, lang: str, repo: Repository, i18n: I18n) -> None:
     claimed, day, coins, gems = await repo.claim_daily_streak(user["id"])
