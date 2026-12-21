@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
+from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -70,6 +72,28 @@ async def background_scheduler(bot: Bot, repo: Repository, p2repo: Phase2Reposit
         await asyncio.sleep(60)
 
 
+async def start_health_server() -> web.AppRunner | None:
+    """Starts a minimal HTTP health-check server when PORT is set (e.g. Render Web Service)."""
+    raw_port = os.getenv("PORT", "").strip()
+    if not raw_port:
+        return None
+    port = int(raw_port)
+
+    async def handle_health(_request: web.Request) -> web.Response:
+        return web.Response(text="OK")
+
+    app = web.Application()
+    app.router.add_get("/", handle_health)
+    app.router.add_get("/health", handle_health)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=port)
+    await site.start()
+    logging.getLogger("health").info("Health-check HTTP server listening on 0.0.0.0:%s", port)
+    return runner
+
+
 async def main() -> None:
     config = load_config()
     logging.basicConfig(
@@ -120,6 +144,7 @@ async def main() -> None:
         dp.include_router(router)
 
     await setup_bot_commands(bot)
+    health_runner = await start_health_server()
     scheduler_task = asyncio.create_task(background_scheduler(bot, repo, p2repo, i18n))
     logger.info("Starting Anime Card RPG bot (Phase 2)...")
     try:
@@ -130,6 +155,8 @@ async def main() -> None:
             await scheduler_task
         except asyncio.CancelledError:
             pass
+        if health_runner is not None:
+            await health_runner.cleanup()
         await renderer.close()
         await db.close()
         await bot.session.close()
