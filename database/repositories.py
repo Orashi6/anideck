@@ -714,7 +714,7 @@ class Repository:
                 stars = int(uc["stars"])
                 if stars >= 5:
                     return "max_star", None
-                needed_total = 1 + STAR_UPGRADE_DUPLICATES  # 1 base + 3 duplicates
+                needed_total = STAR_UPGRADE_DUPLICATES  # 3 total copies merge into 1 card of (stars + 1)
                 if int(uc["quantity"]) < needed_total:
                     return "not_enough_dupes", None
 
