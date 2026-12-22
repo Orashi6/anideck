@@ -318,7 +318,68 @@ class JikanSyncService:
                 page += 1
                 await asyncio.sleep(0.5)
 
+        if imported > 0:
+            await self.rebalance_catalog_rarities()
         return imported, errors
+
+    async def rebalance_catalog_rarities(self) -> int:
+        """
+        Distributes active catalog cards across all 5 rarity tiers by favorites rank
+        so Gacha never falls back to legendary/mythic-only pools after top-character imports.
+        Distribution: ~4% mythic, ~10% legendary, ~18% epic, ~28% rare, ~40% common.
+        """
+        rows = await self.repo.pool.fetch(
+            "SELECT id, char_class, rarity FROM cards WHERE is_active = TRUE ORDER BY favorites DESC, id ASC"
+        )
+        total = len(rows)
+        if total < 5:
+            return 0
+        from config import calc_power
+
+        updated = 0
+        mythic_cut = max(1, int(total * 0.04))
+        legend_cut = max(mythic_cut + 1, int(total * 0.14))
+        epic_cut = max(legend_cut + 1, int(total * 0.32))
+        rare_cut = max(epic_cut + 1, int(total * 0.60))
+
+        async with self.repo.pool.acquire() as conn:
+            for idx, r in enumerate(rows, start=1):
+                if idx <= mythic_cut:
+                    new_rarity = "mythic"
+                elif idx <= legend_cut:
+                    new_rarity = "legendary"
+                elif idx <= epic_cut:
+                    new_rarity = "epic"
+                elif idx <= rare_cut:
+                    new_rarity = "rare"
+                else:
+                    new_rarity = "common"
+
+                if r["rarity"] != new_rarity:
+                    stats = generate_balanced_stats(new_rarity, r["char_class"])
+                    power = calc_power(stats["hp"], stats["atk"], stats["def"], stats["spd"])
+                    await conn.execute(
+                        """
+                        UPDATE cards
+                        SET rarity = $2,
+                            base_hp = $3,
+                            base_atk = $4,
+                            base_def = $5,
+                            base_spd = $6,
+                            base_power = $7
+                        WHERE id = $1
+                        """,
+                        r["id"],
+                        new_rarity,
+                        stats["hp"],
+                        stats["atk"],
+                        stats["def"],
+                        stats["spd"],
+                        power,
+                    )
+                    updated += 1
+        logger.info("Rebalanced %s/%s catalog cards across all 5 rarity tiers.", updated, total)
+        return updated
 
     async def sync_top_characters(self, limit: int = 25, start_page: int = 1, download_images: bool = True) -> Tuple[int, int]:
         """Fetches top characters from Jikan API v4 with retries and automatic AniList fallback."""
@@ -409,4 +470,5 @@ class JikanSyncService:
             )
             return a_imp, a_err
 
+        await self.rebalance_catalog_rarities()
         return imported, errors
